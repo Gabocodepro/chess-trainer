@@ -110,18 +110,21 @@ export async function fetchCloudDatabase(userId: string): Promise<AppDatabase | 
     };
   }
 
-  const history: ReviewHistoryEntry[] = historyRows.map((row) => ({
-    id: row.id,
-    lineId: row.line_id,
-    courseId: row.course_id,
-    color: row.color === 'black' || row.color === 'white' ? (row.color as PlayerColor) : undefined,
-    timestamp: Number(row.reviewed_at) || Date.now(),
-    mode: row.mode === 'learn' ? 'learn' : 'review',
-    mistakes: Number(row.mistakes) || 0,
-    usedReveal: Boolean(row.used_reveal),
-    movesPlayed: Number(row.moves_played) || 0,
-    passed: Boolean(row.passed),
-  }));
+  const history: ReviewHistoryEntry[] = (historyRows as Array<Record<string, unknown>>).map(
+    (row) => ({
+      id: String(row.id),
+      lineId: String(row.line_id),
+      courseId: String(row.course_id),
+      color:
+        row.color === 'black' || row.color === 'white' ? (row.color as PlayerColor) : undefined,
+      timestamp: Number(row.reviewed_at) || Date.now(),
+      mode: row.mode === 'learn' ? 'learn' : 'review',
+      mistakes: Number(row.mistakes) || 0,
+      usedReveal: Boolean(row.used_reveal),
+      movesPlayed: Number(row.moves_played) || 0,
+      passed: Boolean(row.passed),
+    })
+  );
 
   const settings = settingsRow
     ? {
@@ -184,14 +187,14 @@ export async function pushCloudDatabase(userId: string, db: AppDatabase): Promis
   const localChapterIds = new Set(Object.keys(db.chapters));
   const localLineIds = new Set(Object.keys(db.lines));
 
-  const deletedLineIds = (existingLinesRes.data ?? [])
-    .map((r) => r.id as string)
+  const deletedLineIds = ((existingLinesRes.data ?? []) as Array<{ id: string }>)
+    .map((r) => r.id)
     .filter((id) => !localLineIds.has(id));
-  const deletedChapterIds = (existingChaptersRes.data ?? [])
-    .map((r) => r.id as string)
+  const deletedChapterIds = ((existingChaptersRes.data ?? []) as Array<{ id: string }>)
+    .map((r) => r.id)
     .filter((id) => !localChapterIds.has(id));
-  const deletedCourseIds = (existingCoursesRes.data ?? [])
-    .map((r) => r.id as string)
+  const deletedCourseIds = ((existingCoursesRes.data ?? []) as Array<{ id: string }>)
+    .map((r) => r.id)
     .filter((id) => !localCourseIds.has(id));
 
   // Delete bottom-up (lines -> chapters -> courses)

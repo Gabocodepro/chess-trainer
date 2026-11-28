@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.50.0",
     "chess.js": "^1.4.0",
     "lucide-react": "^1.15.0",
     "react": "^19.2.5",
