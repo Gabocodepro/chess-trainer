@@ -16,6 +16,18 @@ import { supabase } from './supabase';
 
 export type CloudSyncStatus = 'offline' | 'idle' | 'syncing' | 'synced' | 'error';
 
+export function formatSupabaseError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === 'object') {
+    const obj = err as { message?: string; details?: string; hint?: string; code?: string };
+    const parts = [obj.message, obj.details, obj.hint].filter(Boolean);
+    if (parts.length > 0) {
+      return obj.code ? `[${obj.code}] ${parts.join(' — ')}` : parts.join(' — ');
+    }
+  }
+  return 'Error desconocido al sincronizar con Supabase';
+}
+
 const CHUNK_SIZE = 100;
 
 function chunkArray<T>(items: T[], size = CHUNK_SIZE): T[][] {

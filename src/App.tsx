@@ -12,6 +12,7 @@ import { PgnImporterModal } from './components/PgnImporterModal';
 import { PgnViewerModal } from './components/PgnViewerModal';
 import {
   fetchCloudDatabase,
+  formatSupabaseError,
   pushCloudDatabase,
   type CloudSyncStatus,
 } from './lib/cloudSync';
@@ -78,17 +79,23 @@ export function App() {
     }, 3400);
   }, []);
 
-  const syncToCloudNow = useCallback(async (targetUser: User, targetDb: AppDatabase) => {
-    setSyncStatus('syncing');
-    setSyncError(null);
-    try {
-      await pushCloudDatabase(targetUser.id, targetDb);
-      setSyncStatus('synced');
-    } catch (err) {
-      setSyncStatus('error');
-      setSyncError(err instanceof Error ? err.message : 'Error de sincronización');
-    }
-  }, []);
+  const syncToCloudNow = useCallback(
+    async (targetUser: User, targetDb: AppDatabase) => {
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        await pushCloudDatabase(targetUser.id, targetDb);
+        setSyncStatus('synced');
+      } catch (err) {
+        const msg = formatSupabaseError(err);
+        console.error('[ChessRecall CloudSync Error]', err);
+        setSyncStatus('error');
+        setSyncError(msg);
+        showToast(`Error nube: ${msg}`);
+      }
+    },
+    [showToast]
+  );
 
   const scheduleCloudPush = useCallback(
     (nextDb: AppDatabase) => {
@@ -101,7 +108,7 @@ export function App() {
       syncTimerRef.current = window.setTimeout(() => {
         syncTimerRef.current = null;
         void syncToCloudNow(activeUser, nextDb);
-      }, 900);
+      }, 250);
     },
     [syncToCloudNow]
   );
@@ -191,11 +198,13 @@ export function App() {
         }
       } catch (err) {
         if (!active) return;
+        const msg = formatSupabaseError(err);
+        console.error('[ChessRecall CloudLoad Error]', err);
         const emptyFallback = createEmptyDatabase();
         latestDbRef.current = emptyFallback;
         setDb(emptyFallback);
         setSyncStatus('error');
-        setSyncError(err instanceof Error ? err.message : 'Error al conectar con Supabase');
+        setSyncError(msg);
       } finally {
         if (active) setAuthLoading(false);
       }
