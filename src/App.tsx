@@ -1,5 +1,7 @@
+import type { User } from '@supabase/supabase-js';
 import { CheckCircle2, Loader2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthModal } from './components/AuthModal';
 import { CourseDetail, type PgnViewerLaunchConfig } from './components/CourseDetail';
 import { CourseList } from './components/CourseList';
 import { Dashboard } from './components/Dashboard';
@@ -7,6 +9,11 @@ import { MoveTrainer } from './components/MoveTrainer';
 import { Navbar, type ActiveRoute } from './components/Navbar';
 import { PgnImporterModal } from './components/PgnImporterModal';
 import { PgnViewerModal } from './components/PgnViewerModal';
+import {
+  fetchCloudDatabase,
+  pushCloudDatabase,
+  type CloudSyncStatus,
+} from './lib/cloudSync';
 import type { ParsedChapterDraft } from './lib/pgnParser';
 import { soundEngine } from './lib/sound';
 import {
@@ -22,6 +29,7 @@ import {
   loadDatabase,
   saveDatabase,
 } from './lib/storage';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
 import type {
   AppDatabase,
   BoardTheme,
@@ -37,8 +45,26 @@ export function App() {
   const [activeSession, setActiveSession] = useState<TrainingSessionConfig | null>(null);
   const [activeViewer, setActiveViewer] = useState<PgnViewerLaunchConfig | null>(null);
   const [importerOpen, setImporterOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(
+    isSupabaseConfigured ? 'idle' : 'offline'
+  );
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSessionAccuracy, setLastSessionAccuracy] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const latestDbRef = useRef<AppDatabase | null>(null);
+  const syncTimerRef = useRef<number | null>(null);
+  const userRef = useRef<User | null>(null);
+
+  useEffect(() => {
+    latestDbRef.current = db;
+  }, [db]);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -47,12 +73,41 @@ export function App() {
     }, 3400);
   }, []);
 
-  // Load persisted database on mount
+  const syncToCloudNow = useCallback(async (targetUser: User, targetDb: AppDatabase) => {
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      await pushCloudDatabase(targetUser.id, targetDb);
+      setSyncStatus('synced');
+    } catch (err) {
+      setSyncStatus('error');
+      setSyncError(err instanceof Error ? err.message : 'Error de sincronización');
+    }
+  }, []);
+
+  const scheduleCloudPush = useCallback(
+    (nextDb: AppDatabase) => {
+      const activeUser = userRef.current;
+      if (!activeUser || !isSupabaseConfigured) return;
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+      setSyncStatus('syncing');
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        void syncToCloudNow(activeUser, nextDb);
+      }, 1100);
+    },
+    [syncToCloudNow]
+  );
+
+  // Load persisted local database on mount
   useEffect(() => {
     let active = true;
     void loadDatabase().then((loaded) => {
       if (!active) return;
       soundEngine.setMuted(loaded.settings.muted);
+      latestDbRef.current = loaded;
       setDb(loaded);
     });
     return () => {
@@ -60,15 +115,79 @@ export function App() {
     };
   }, []);
 
-  // Helper to update and persist database atomically
-  const updateDb = useCallback((updater: (prev: AppDatabase) => AppDatabase) => {
-    setDb((prev) => {
-      if (!prev) return prev;
-      const next = updater(prev);
-      void saveDatabase(next);
-      return next;
+  // Listen to Supabase Auth state & hydrate/sync cloud DB on login
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+
+    const handleAuthUser = async (signedInUser: User | null) => {
+      if (!active) return;
+      setUser(signedInUser);
+      userRef.current = signedInUser;
+
+      if (!signedInUser) {
+        setSyncStatus('idle');
+        setSyncError(null);
+        return;
+      }
+
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const cloudDb = await fetchCloudDatabase(signedInUser.id);
+        if (!active) return;
+        if (cloudDb) {
+          soundEngine.setMuted(cloudDb.settings.muted);
+          latestDbRef.current = cloudDb;
+          setDb(cloudDb);
+          void saveDatabase(cloudDb);
+          setSyncStatus('synced');
+          showToast('Cursos y progreso SRS sincronizados desde la nube.');
+        } else {
+          // First time signing in on a fresh cloud account -> upload local DB
+          const localDb = latestDbRef.current ?? (await loadDatabase());
+          await pushCloudDatabase(signedInUser.id, localDb);
+          if (!active) return;
+          setSyncStatus('synced');
+          showToast('Tus datos locales se guardaron en tu cuenta en la nube.');
+        }
+      } catch (err) {
+        if (!active) return;
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Error al conectar con Supabase');
+      }
+    };
+
+    void supabase.auth.getSession().then(({ data }) => {
+      void handleAuthUser(data.session?.user ?? null);
     });
-  }, []);
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      void handleAuthUser(session?.user ?? null);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [showToast]);
+
+  // Helper to update and persist database atomically (IndexedDB + debounced Supabase sync)
+  const updateDb = useCallback(
+    (updater: (prev: AppDatabase) => AppDatabase) => {
+      setDb((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        latestDbRef.current = next;
+        void saveDatabase(next);
+        scheduleCloudPush(next);
+        return next;
+      });
+    },
+    [scheduleCloudPush]
+  );
 
   const handleToggleMute = useCallback(() => {
     updateDb((prev) => {
@@ -577,12 +696,15 @@ export function App() {
         activeRoute={route}
         dueCount={dueCount}
         settings={db.settings}
+        user={user}
+        syncStatus={syncStatus}
         onNavigate={(target) => {
           setActiveSession(null);
           setActiveViewer(null);
           setRoute(target);
         }}
         onOpenImporter={() => setImporterOpen(true)}
+        onOpenAuth={() => setAuthModalOpen(true)}
         onToggleMute={handleToggleMute}
         onChangeBoardTheme={handleChangeBoardTheme}
       />
@@ -690,6 +812,20 @@ export function App() {
         <PgnImporterModal
           onClose={() => setImporterOpen(false)}
           onImport={handleImportCourse}
+        />
+      )}
+
+      {authModalOpen && (
+        <AuthModal
+          user={user}
+          syncStatus={syncStatus}
+          syncError={syncError}
+          onSyncNow={() => {
+            if (user && db) {
+              void syncToCloudNow(user, db);
+            }
+          }}
+          onClose={() => setAuthModalOpen(false)}
         />
       )}
 

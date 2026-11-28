@@ -1,7 +1,11 @@
+import type { User } from '@supabase/supabase-js';
 import {
   BookOpen,
+  Cloud,
+  CloudOff,
   Crown,
   LayoutDashboard,
+  Loader2,
   Palette,
   Upload,
   Volume2,
@@ -9,6 +13,8 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { BOARD_THEMES } from '../lib/boardThemes';
+import type { CloudSyncStatus } from '../lib/cloudSync';
+import { isSupabaseConfigured } from '../lib/supabase';
 import type { AppSettings, BoardTheme } from '../types/chess';
 
 export type ActiveRoute = 'dashboard' | 'courses' | 'course-detail' | 'trainer' | 'pgn-viewer';
@@ -17,8 +23,11 @@ interface NavbarProps {
   activeRoute: ActiveRoute;
   dueCount: number;
   settings: AppSettings;
+  user: User | null;
+  syncStatus: CloudSyncStatus;
   onNavigate: (route: 'dashboard' | 'courses') => void;
   onOpenImporter: () => void;
+  onOpenAuth: () => void;
   onToggleMute: () => void;
   onChangeBoardTheme: (theme: BoardTheme) => void;
 }
@@ -27,8 +36,11 @@ export function Navbar({
   activeRoute,
   dueCount,
   settings,
+  user,
+  syncStatus,
   onNavigate,
   onOpenImporter,
+  onOpenAuth,
   onToggleMute,
   onChangeBoardTheme,
 }: NavbarProps) {
@@ -93,6 +105,36 @@ export function Navbar({
 
         {/* Actions */}
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            title={
+              user
+                ? `Conectado como ${user.email} (${syncStatus === 'syncing' ? 'Sincronizando...' : 'Sincronizado'})`
+                : isSupabaseConfigured
+                  ? 'Iniciar sesión para sincronizar en la nube'
+                  : 'Configurar sincronización en la nube (Supabase)'
+            }
+            className={`flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors ${
+              user
+                ? syncStatus === 'error'
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                : 'border-slate-800 bg-[#151921] text-slate-300 hover:border-slate-700 hover:text-white'
+            }`}
+          >
+            {syncStatus === 'syncing' ? (
+              <Loader2 className="h-4 w-4 animate-spin text-sky-300" />
+            ) : isSupabaseConfigured ? (
+              <Cloud className="h-4 w-4" />
+            ) : (
+              <CloudOff className="h-4 w-4 text-slate-400" />
+            )}
+            <span className="hidden lg:inline">
+              {user ? (syncStatus === 'syncing' ? 'Sincronizando' : 'Nube') : 'Entrar'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenImporter}
