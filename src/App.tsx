@@ -5,6 +5,7 @@ import { AuthModal } from './components/AuthModal';
 import { CourseDetail, type PgnViewerLaunchConfig } from './components/CourseDetail';
 import { CourseList } from './components/CourseList';
 import { Dashboard } from './components/Dashboard';
+import { LoginScreen } from './components/LoginScreen';
 import { MoveTrainer } from './components/MoveTrainer';
 import { Navbar, type ActiveRoute } from './components/Navbar';
 import { PgnImporterModal } from './components/PgnImporterModal';
@@ -25,6 +26,8 @@ import {
 } from './lib/srs';
 import {
   buildCourseEntities,
+  clearLocalDatabase,
+  createEmptyDatabase,
   createSeededDatabase,
   loadDatabase,
   saveDatabase,
@@ -47,6 +50,7 @@ export function App() {
   const [importerOpen, setImporterOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(
     isSupabaseConfigured ? 'idle' : 'offline'
   );
@@ -57,6 +61,7 @@ export function App() {
   const latestDbRef = useRef<AppDatabase | null>(null);
   const syncTimerRef = useRef<number | null>(null);
   const userRef = useRef<User | null>(null);
+  const activeLoadedUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     latestDbRef.current = db;
@@ -96,13 +101,14 @@ export function App() {
       syncTimerRef.current = window.setTimeout(() => {
         syncTimerRef.current = null;
         void syncToCloudNow(activeUser, nextDb);
-      }, 1100);
+      }, 900);
     },
     [syncToCloudNow]
   );
 
-  // Load persisted local database on mount
+  // Offline-only fallback when Supabase is NOT configured
   useEffect(() => {
+    if (isSupabaseConfigured) return;
     let active = true;
     void loadDatabase().then((loaded) => {
       if (!active) return;
@@ -115,46 +121,83 @@ export function App() {
     };
   }, []);
 
-  // Listen to Supabase Auth state & hydrate/sync cloud DB on login
+  // Supabase Auth lifecycle: strictly isolate per-user data and clear any previous local cache
   useEffect(() => {
     if (!supabase) return;
     let active = true;
 
     const handleAuthUser = async (signedInUser: User | null) => {
       if (!active) return;
-      setUser(signedInUser);
-      userRef.current = signedInUser;
 
       if (!signedInUser) {
+        // Signed out -> wipe any cached local data & reset UI to Login screen
+        if (syncTimerRef.current !== null) {
+          window.clearTimeout(syncTimerRef.current);
+          syncTimerRef.current = null;
+        }
+        activeLoadedUserIdRef.current = null;
+        setUser(null);
+        userRef.current = null;
+        setDb(null);
+        latestDbRef.current = null;
+        setRoute('dashboard');
+        setSelectedCourseId(null);
+        setActiveSession(null);
+        setActiveViewer(null);
         setSyncStatus('idle');
         setSyncError(null);
+        await clearLocalDatabase();
+        if (active) setAuthLoading(false);
         return;
       }
 
+      // Avoid duplicate reloads when both getSession and onAuthStateChange fire for the same user
+      if (activeLoadedUserIdRef.current === signedInUser.id && latestDbRef.current) {
+        setUser(signedInUser);
+        userRef.current = signedInUser;
+        setAuthLoading(false);
+        return;
+      }
+
+      // Wipe any stale cache from a previous user before loading this user's cloud data
+      await clearLocalDatabase();
+      if (!active) return;
+
+      activeLoadedUserIdRef.current = signedInUser.id;
+      setUser(signedInUser);
+      userRef.current = signedInUser;
+      setDb(null);
       setSyncStatus('syncing');
       setSyncError(null);
+
       try {
         const cloudDb = await fetchCloudDatabase(signedInUser.id);
         if (!active) return;
+
         if (cloudDb) {
           soundEngine.setMuted(cloudDb.settings.muted);
           latestDbRef.current = cloudDb;
           setDb(cloudDb);
-          void saveDatabase(cloudDb);
           setSyncStatus('synced');
-          showToast('Cursos y progreso SRS sincronizados desde la nube.');
         } else {
-          // First time signing in on a fresh cloud account -> upload local DB
-          const localDb = latestDbRef.current ?? (await loadDatabase());
-          await pushCloudDatabase(signedInUser.id, localDb);
+          // Brand-new account -> start completely clean (only this user's future courses)
+          const emptyDb = createEmptyDatabase();
+          soundEngine.setMuted(emptyDb.settings.muted);
+          latestDbRef.current = emptyDb;
+          setDb(emptyDb);
+          await pushCloudDatabase(signedInUser.id, emptyDb);
           if (!active) return;
           setSyncStatus('synced');
-          showToast('Tus datos locales se guardaron en tu cuenta en la nube.');
         }
       } catch (err) {
         if (!active) return;
+        const emptyFallback = createEmptyDatabase();
+        latestDbRef.current = emptyFallback;
+        setDb(emptyFallback);
         setSyncStatus('error');
         setSyncError(err instanceof Error ? err.message : 'Error al conectar con Supabase');
+      } finally {
+        if (active) setAuthLoading(false);
       }
     };
 
@@ -172,17 +215,20 @@ export function App() {
       active = false;
       subscription.unsubscribe();
     };
-  }, [showToast]);
+  }, []);
 
-  // Helper to update and persist database atomically (IndexedDB + debounced Supabase sync)
+  // Helper to update and persist database atomically (Supabase when signed in, IndexedDB only offline)
   const updateDb = useCallback(
     (updater: (prev: AppDatabase) => AppDatabase) => {
       setDb((prev) => {
         if (!prev) return prev;
         const next = updater(prev);
         latestDbRef.current = next;
-        void saveDatabase(next);
-        scheduleCloudPush(next);
+        if (isSupabaseConfigured) {
+          scheduleCloudPush(next);
+        } else {
+          void saveDatabase(next);
+        }
         return next;
       });
     },
@@ -658,8 +704,13 @@ export function App() {
           ...parsed,
           seeded: true,
         };
-        await saveDatabase(hydrated);
+        latestDbRef.current = hydrated;
         setDb(hydrated);
+        if (isSupabaseConfigured) {
+          scheduleCloudPush(hydrated);
+        } else {
+          await saveDatabase(hydrated);
+        }
         soundEngine.setMuted(Boolean(hydrated.settings?.muted));
         setRoute('courses');
         showToast('Copia de seguridad restaurada correctamente.');
@@ -667,21 +718,40 @@ export function App() {
         showToast('No se pudo leer el archivo de respaldo JSON.');
       }
     },
-    [showToast]
+    [scheduleCloudPush, showToast]
   );
 
   const handleResetSamples = useCallback(() => {
     const seeded = createSeededDatabase();
-    void saveDatabase(seeded);
+    latestDbRef.current = seeded;
     setDb(seeded);
+    if (isSupabaseConfigured) {
+      scheduleCloudPush(seeded);
+    } else {
+      void saveDatabase(seeded);
+    }
     showToast('Cursos de ejemplo cargados.');
-  }, [showToast]);
+  }, [scheduleCloudPush, showToast]);
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#0d0f13] text-slate-300">
+        <Loader2 className="h-8 w-8 animate-spin text-emerald-400" />
+        <p className="text-sm font-medium">Verificando sesión...</p>
+      </div>
+    );
+  }
+
+  // Require login when Supabase cloud auth is active so each user sees ONLY their own data
+  if (isSupabaseConfigured && !user) {
+    return <LoginScreen />;
+  }
 
   if (!db) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#0d0f13] text-slate-300">
         <Loader2 className="h-8 w-8 animate-spin text-emerald-400" />
-        <p className="text-sm font-medium">Cargando repertorio y progreso SRS...</p>
+        <p className="text-sm font-medium">Cargando tus cursos y progreso SRS...</p>
       </div>
     );
   }

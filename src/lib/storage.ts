@@ -128,6 +128,17 @@ export function buildCourseEntities(params: {
   return { course, chapters, lines };
 }
 
+export function createEmptyDatabase(): AppDatabase {
+  return {
+    courses: {},
+    chapters: {},
+    lines: {},
+    history: [],
+    settings: { ...DEFAULT_SETTINGS },
+    seeded: true,
+  };
+}
+
 export function createSeededDatabase(): AppDatabase {
   const db: AppDatabase = {
     courses: {},
@@ -216,6 +227,28 @@ export async function loadDatabase(): Promise<AppDatabase> {
   const seeded = createSeededDatabase();
   await saveDatabase(seeded);
   return seeded;
+}
+
+export async function clearLocalDatabase(): Promise<void> {
+  try {
+    const idb = await openIndexedDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = idb.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      store.delete(STATE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    idb.close();
+  } catch {
+    // ignore
+  }
+
+  try {
+    localStorage.removeItem(LS_FALLBACK_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export async function saveDatabase(db: AppDatabase): Promise<void> {
